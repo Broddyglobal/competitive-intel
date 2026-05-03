@@ -12,8 +12,13 @@ import sys
 import webbrowser
 import threading
 import datetime
+import urllib.request
+import urllib.parse
 from pathlib import Path
 from urllib.parse import parse_qs
+
+from dotenv import load_dotenv
+load_dotenv()
 
 LOG_FILE = Path(__file__).parent / "server.log"
 
@@ -22,6 +27,61 @@ def log(msg: str):
     ts = datetime.datetime.now().strftime("%H:%M:%S")
     line = f"[{ts}] {msg}\n"
     LOG_FILE.open("a", encoding="utf-8").write(line)
+
+
+def refresh_meta_token() -> None:
+    """Exchange the current Meta token for a long-lived 60-day token at startup."""
+    app_id = os.environ.get("META_APP_ID")
+    app_secret = os.environ.get("META_APP_SECRET")
+    current_token = os.environ.get("META_ACCESS_TOKEN")
+
+    if not all([app_id, app_secret, current_token]):
+        log("[token] META_APP_ID, META_APP_SECRET ou META_ACCESS_TOKEN manquant — renouvellement ignoré")
+        return
+
+    params = urllib.parse.urlencode({
+        "grant_type": "fb_exchange_token",
+        "client_id": app_id,
+        "client_secret": app_secret,
+        "fb_exchange_token": current_token,
+    })
+    url = f"https://graph.facebook.com/v19.0/oauth/access_token?{params}"
+
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "competitive-intel/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode())
+    except Exception as e:
+        log(f"[token] Échec du renouvellement (serveur reste fonctionnel) : {e}")
+        return
+
+    new_token = data.get("access_token")
+    expires_in = data.get("expires_in", 0)
+
+    if not new_token:
+        log(f"[token] Réponse inattendue de l'API Meta : {data}")
+        return
+
+    expires_days = expires_in // 86400
+    log(f"[token] Token longue durée obtenu — expire dans ~{expires_days} jours")
+
+    os.environ["META_ACCESS_TOKEN"] = new_token
+
+    env_path = BASE_DIR / ".env"
+    if env_path.exists():
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+        updated = []
+        found = False
+        for line in lines:
+            if line.startswith("META_ACCESS_TOKEN="):
+                updated.append(f"META_ACCESS_TOKEN={new_token}")
+                found = True
+            else:
+                updated.append(line)
+        if not found:
+            updated.append(f"META_ACCESS_TOKEN={new_token}")
+        env_path.write_text("\n".join(updated) + "\n", encoding="utf-8")
+        log("[token] .env mis à jour avec le nouveau token")
 
 PORT = int(os.environ.get("PORT", 8765))
 BASE_DIR = Path(__file__).parent
@@ -391,7 +451,30 @@ class ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
+def kill_existing_on_port(port: int) -> None:
+    """Kill any process already listening on the given port (Windows only)."""
+    try:
+        import subprocess as _sp
+        result = _sp.run(
+            ["netstat", "-ano"],
+            capture_output=True, text=True, encoding='utf-8', errors='replace'
+        )
+        current_pid = str(os.getpid())
+        for line in result.stdout.splitlines():
+            if f":{port}" in line and "LISTENING" in line:
+                parts = line.split()
+                pid = parts[-1]
+                if pid != current_pid:
+                    _sp.run(["taskkill", "/F", "/PID", pid],
+                            capture_output=True)
+                    log(f"[startup] Instance précédente (PID {pid}) arrêtée")
+    except Exception:
+        pass
+
+
 def main():
+    kill_existing_on_port(PORT)
+    refresh_meta_token()
     with ReusableTCPServer(('', PORT), Handler) as httpd:
         url = f'http://localhost:{PORT}'
         print(f'Veille concurrentielle -> {url}')
