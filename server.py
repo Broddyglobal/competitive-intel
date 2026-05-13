@@ -83,7 +83,7 @@ def refresh_meta_token() -> None:
         env_path.write_text("\n".join(updated) + "\n", encoding="utf-8")
         log("[token] .env mis à jour avec le nouveau token")
 
-PORT = int(os.environ.get("PORT", 8765))
+PORT = int(os.environ.get("PORT", 5000))
 BASE_DIR = Path(__file__).parent
 
 FORM_HTML = """\
@@ -235,6 +235,17 @@ FORM_HTML = """\
         </select>
       </div>
     </div>
+    <div class="row">
+      <div class="field">
+        <label for="min-days">Ancienneté min.</label>
+        <select id="min-days" name="min_days">
+          <option value="4" selected>4 jours</option>
+          <option value="7">7 jours</option>
+          <option value="14">14 jours</option>
+          <option value="30">30 jours</option>
+        </select>
+      </div>
+    </div>
 
     <button type="submit" id="btn">Générer le rapport</button>
 
@@ -284,6 +295,7 @@ FORM_HTML = """\
     var keyword = document.getElementById('keyword').value.trim();
     var country = document.getElementById('country').value;
     var limit   = document.getElementById('limit').value;
+    var minDays = document.getElementById('min-days').value;
 
     if (!keyword) {
       showError('Veuillez saisir un mot-cle.');
@@ -306,7 +318,8 @@ FORM_HTML = """\
 
     var body = 'keyword=' + encodeURIComponent(keyword)
              + '&country=' + encodeURIComponent(country)
-             + '&limit=' + encodeURIComponent(limit);
+             + '&limit=' + encodeURIComponent(limit)
+             + '&min_days=' + encodeURIComponent(minDays);
 
     fetch('/generate', {
       method: 'POST',
@@ -363,11 +376,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode('utf-8') if length else ''
         params = parse_qs(raw)
 
-        keyword = params.get('keyword', [''])[0].strip()
-        country = params.get('country', ['FR'])[0].strip()
-        limit   = params.get('limit', ['50'])[0].strip()
+        keyword  = params.get('keyword', [''])[0].strip()
+        country  = params.get('country', ['FR'])[0].strip()
+        limit    = params.get('limit', ['50'])[0].strip()
+        min_days = params.get('min_days', ['4'])[0].strip()
 
-        log(f"POST /generate — keyword={keyword!r} country={country} limit={limit}")
+        log(f"POST /generate — keyword={keyword!r} country={country} limit={limit} min_days={min_days}")
 
         if not keyword:
             log("  -> erreur : mot-clé vide")
@@ -380,7 +394,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 [sys.executable, 'main.py',
                  '--keyword', keyword,
                  '--country', country,
-                 '--limit', limit],
+                 '--limit', limit,
+                 '--min-days', min_days],
                 capture_output=True,
                 text=True,
                 encoding='utf-8',
